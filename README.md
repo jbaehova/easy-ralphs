@@ -1,6 +1,6 @@
 # Easy Ralphs
 
-## Quick Start
+## QUICK START
 
 1. Install the plugin:
 
@@ -11,7 +11,7 @@
 
 2. Restart Codex and open a new chat. Run `/hooks`, review the Easy Ralphs hooks, and trust them.
 
-## What You Get
+## WHAT YOU GET
 
 #### $ralph-finite
 ```
