@@ -21,4 +21,4 @@ Do not invent features, broaden scope, or churn code to consume time. A no-chang
 
 The Python runtime stops continuation at the scheduling deadline and denies new supported local tool calls for the remainder of the expiring turn. A later normal user turn is not blocked. Do not start hosted tools near or after the deadline: Codex does not expose hosted tools to `PreToolUse`. The runtime cannot preempt model generation, a hosted tool, or a local tool that was already running when the deadline arrived.
 
-To cancel before the deadline, invoke `$ralph-timed --stop` or explicitly ask to stop Ralph.
+To cancel before the deadline, send `ralph-stop` as a standalone user message.

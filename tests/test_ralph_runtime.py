@@ -89,17 +89,54 @@ class RuntimeTests(unittest.TestCase):
 
     def test_namespaced_plugin_skill_token_activates(self):
         state = self.activate(
-            "$easy-ralphs:ralph-finite -- verify the installed plugin"
+            "\n\n$easy-ralphs:ralph-finite -- to verify the installed plugin"
         )
         self.assertEqual(state["mode"], "finite")
-        self.assertEqual(state["task"], "verify the installed plugin")
+        self.assertEqual(state["task"], "to verify the installed plugin")
 
-    def test_timed_default_prompt_extracts_clean_task(self):
+    def test_serialized_skill_chip_activates_at_prompt_start(self):
         state = self.activate(
-            "Use $ralph-timed for 30 minutes to work, verify, and improve this task."
+            "[$easy-ralphs:ralph-timed](/installed/skills/ralph-timed/SKILL.md) "
+            "30m -- work, verify, and improve this task."
         )
         self.assertEqual(state["mode"], "timed")
         self.assertEqual(state["task"], "work, verify, and improve this task.")
+
+    def test_documentation_examples_do_not_activate(self):
+        prompt = """Document these commands:
+
+```text
+$ralph-finite -- finish this task
+$ralph-infinite -- keep reviewing
+$ralph-timed 30m -- work for a while
+```
+"""
+        result = runtime.handle_user_prompt(self.event(prompt=prompt), self.store)
+        self.assertEqual(result, {})
+        self.assertIsNone(self.store.load(self.session_id))
+
+    def test_fenced_command_at_prompt_start_does_not_activate(self):
+        prompt = """```text
+$ralph-finite -- this is only an example
+```"""
+        result = runtime.handle_user_prompt(self.event(prompt=prompt), self.store)
+        self.assertEqual(result, {})
+        self.assertIsNone(self.store.load(self.session_id))
+
+    def test_inline_skill_mentions_do_not_activate(self):
+        prompts = (
+            "Explain $ralph-finite -- without running it.",
+            "$ralph-finite is a skill -- document it.",
+            "$ralph-timed time: 30m -- document this invalid syntax.",
+            "$ralph-infinite",
+        )
+        for index, prompt in enumerate(prompts):
+            session_id = f"mention-{index}"
+            result = runtime.handle_user_prompt(
+                self.event(session_id=session_id, prompt=prompt), self.store
+            )
+            self.assertEqual(result, {})
+            self.assertIsNone(self.store.load(session_id))
 
     def test_infinite_continues_repeatedly_inside_same_turn(self):
         self.activate("$ralph-infinite -- improve this repository")
@@ -119,13 +156,21 @@ class RuntimeTests(unittest.TestCase):
     def test_explicit_stop_cancels_active_loop(self):
         self.activate("$ralph-infinite -- improve this repository")
         result = runtime.handle_user_prompt(
-            self.event(prompt="$ralph-infinite --stop"), self.store
+            self.event(prompt="ralph-stop"), self.store
         )
         self.assertIn("cancelled", json.dumps(result))
         self.assertEqual(self.store.load(self.session_id)["status"], "cancelled")
         self.assertEqual(
             runtime.handle_stop(self.event(last_assistant_message="done"), self.store), {}
         )
+
+    def test_natural_language_does_not_cancel_active_loop(self):
+        self.activate("$ralph-infinite -- improve this repository")
+        result = runtime.handle_user_prompt(
+            self.event(prompt="Ralph 중지해줘"), self.store
+        )
+        self.assertIn("ACTIVE", json.dumps(result))
+        self.assertEqual(self.store.load(self.session_id)["status"], "active")
 
     def test_explicit_stop_tombstone_survives_lock_contention(self):
         self.activate("$ralph-finite -- improve this repository")
@@ -140,7 +185,7 @@ class RuntimeTests(unittest.TestCase):
         worker.start()
         entered.wait(timeout=1)
         result = runtime.handle_user_prompt(
-            self.event(prompt="$ralph-finite --stop"), self.store
+            self.event(prompt="ralph-stop"), self.store
         )
         self.assertIn("recorded durably", json.dumps(result))
         self.assertEqual(
@@ -155,7 +200,12 @@ class RuntimeTests(unittest.TestCase):
 
     def test_stop_without_active_loop_is_noop_and_never_activates(self):
         for index, prompt in enumerate(
-            ("$ralph-finite --stop", "$ralph-infinite --stop", "$ralph-timed --stop")
+            (
+                "ralph-stop",
+                "$ralph-finite --stop",
+                "$ralph-infinite --stop",
+                "$ralph-timed --stop",
+            )
         ):
             session_id = f"inactive-{index}"
             result = runtime.handle_user_prompt(

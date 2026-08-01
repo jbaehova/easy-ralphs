@@ -28,16 +28,16 @@ SCHEMA_VERSION = 3
 PLUGIN_NAME = "easy-ralphs"
 ACTIVE_STATUSES = {"active", "verifying"}
 TRIGGER_RE = re.compile(
-    r"\$(?:easy-ralphs:)?ralph-(finite|infinite|timed)\b", re.IGNORECASE
+    r"\A(?:[ \t]*\r?\n)*[ \t]*(?:(?P<chip>\[))?"
+    r"\$(?:easy-ralphs:)?ralph-(?P<mode>finite|infinite|timed)\b"
+    r"(?(chip)\]\([^\r\n)]*\))",
+    re.IGNORECASE,
 )
 EXPLICIT_STOP_RE = re.compile(
     r"^\s*(?:"
-    r"\$(?:easy-ralphs:)?ralph-(?:finite|infinite|timed)\s+--stop"
-    r"|(?:please\s+)?(?:stop|cancel)\s+ralph"
-    r"|ralph\s+(?:stop|cancel)"
-    r"|ralph\s*(?:을|를)?\s*(?:중지|종료)(?:해|해줘|해주세요)?"
-    r"|(?:중지|종료)(?:해|해줘|해주세요)?\s*ralph"
-    r")\s*[.!?]?\s*$",
+    r"ralph-stop"
+    r"|\$(?:easy-ralphs:)?ralph-(?:finite|infinite|timed)\s+--stop"
+    r")\s*$",
     re.IGNORECASE,
 )
 FINITE_MARKER_RE = re.compile(
@@ -346,55 +346,64 @@ def session_id_from(event: dict[str, Any]) -> str | None:
 
 
 def parse_duration_seconds(prompt: str, trigger_end: int) -> int | None:
-    # Duration belongs near the skill invocation. A `--` delimiter makes the
-    # boundary explicit; without it, inspect only a short prefix.
-    suffix = prompt[trigger_end : trigger_end + 180]
-    prefix = suffix.split("--", 1)[0] if "--" in suffix else suffix
+    # Duration must be the complete argument before the first same-line `--`.
+    suffix = prompt[trigger_end : trigger_end + 180].split("\n", 1)[0]
+    prefix, delimiter, _ = suffix.partition("--")
+    if not delimiter:
+        return None
+    prefix = prefix.strip()
+    if not prefix:
+        return None
+
     matches = list(DURATION_TOKEN_RE.finditer(prefix))
     if not matches:
         return None
 
-    first = matches[0]
-    selected = [first]
-    last_end = first.end()
-    for match in matches[1:]:
-        between = prefix[last_end : match.start()]
-        if len(between) > 12 or re.search(r"[.;:\n]", between):
-            break
-        selected.append(match)
-        last_end = match.end()
+    cursor = 0
+    for match in matches:
+        if prefix[cursor : match.start()].strip():
+            return None
+        cursor = match.end()
+    if prefix[cursor:].strip():
+        return None
 
     total = 0.0
-    for match in selected:
+    for match in matches:
         unit = match.group("unit").lower()
         total += float(match.group("value")) * UNIT_SECONDS[unit]
     seconds = int(total)
     return seconds if seconds > 0 else None
 
 
+def invocation_from_prompt(prompt: str) -> re.Match[str] | None:
+    """Return an explicit leading Ralph invocation, never a quoted mention."""
+    match = TRIGGER_RE.match(prompt)
+    if not match:
+        return None
+
+    line_end = prompt.find("\n", match.end())
+    if line_end < 0:
+        line_end = len(prompt)
+    delimiter_at = prompt.find("--", match.end(), line_end)
+    if delimiter_at < 0 or not prompt[delimiter_at + 2 :].strip():
+        return None
+
+    arguments = prompt[match.end() : delimiter_at].strip()
+    mode = match.group("mode").lower()
+    if mode != "timed" and arguments:
+        return None
+    if mode == "timed" and arguments and parse_duration_seconds(prompt, match.end()) is None:
+        return None
+    return match
+
+
 def task_from_prompt(prompt: str, match: re.Match[str], duration_seconds: int | None) -> str:
-    before = prompt[: match.start()].strip()
-    if re.fullmatch(r"(?:please\s+)?use", before, flags=re.IGNORECASE):
-        before = ""
     after = prompt[match.end() :].strip()
     if duration_seconds is not None:
-        if "--" in after[:180]:
-            _, after = after.split("--", 1)
-            after = after.strip()
-        else:
-            duration_match = DURATION_TOKEN_RE.search(after[:180])
-            if duration_match:
-                after = (after[: duration_match.start()] + after[duration_match.end() :]).strip()
-                while True:
-                    chained = DURATION_TOKEN_RE.match(after)
-                    if not chained:
-                        break
-                    after = after[chained.end() :].strip()
-                after = re.sub(r"^(?:for|동안|간)\b\s*", "", after, flags=re.IGNORECASE)
-                after = re.sub(r"^to\b\s*", "", after, flags=re.IGNORECASE)
+        _, after = after.split("--", 1)
+        after = after.strip()
     after = re.sub(r"^--\s*", "", after)
-    after = re.sub(r"^to\b\s*", "", after, flags=re.IGNORECASE)
-    task = "\n".join(part for part in (before, after) if part).strip()
+    task = after.strip()
     return (task or "Continue the user's active task.")[:MAX_TASK_CHARS]
 
 
@@ -418,7 +427,7 @@ def mode_context(state: dict[str, Any], resumed: bool = False) -> str:
         "Work in evidence-backed passes: inspect current state, make only justified changes, run relevant verification, "
         "review the result, and improve defects or maintainability issues without inventing features or expanding scope. "
         "A normal assistant conclusion does not control the loop; the native Stop hook owns continuation. "
-        "To stop deliberately, invoke the active Ralph skill with --stop or ask to stop/cancel Ralph explicitly."
+        "To stop deliberately, send `ralph-stop` as a standalone user message."
     )
 
 
@@ -837,7 +846,7 @@ def handle_user_prompt(event: dict[str, Any], store: StateStore) -> dict[str, An
 
     with store.lock(session_id):
         state = store.load(session_id)
-        trigger = TRIGGER_RE.search(prompt)
+        trigger = invocation_from_prompt(prompt)
         if not trigger:
             if (
                 state
@@ -848,7 +857,7 @@ def handle_user_prompt(event: dict[str, Any], store: StateStore) -> dict[str, An
             return {}
 
         store.clear_interrupt(session_id)
-        requested_mode = trigger.group(1).lower()
+        requested_mode = trigger.group("mode").lower()
         duration = parse_duration_seconds(prompt, trigger.end()) if requested_mode == "timed" else None
         actual_mode = "infinite" if requested_mode == "timed" and duration is None else requested_mode
         now = utc_now()

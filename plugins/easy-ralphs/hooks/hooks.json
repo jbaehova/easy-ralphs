@@ -10,7 +10,7 @@
             "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ralph_runtime.py\" user-prompt-submit",
             "timeout": 10,
             "additionalContextLimit": 5000,
-            "statusMessage": "Activating Ralph runtime"
+            "statusMessage": "Checking Ralph runtime"
           }
         ]
       }

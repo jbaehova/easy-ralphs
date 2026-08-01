@@ -13,9 +13,33 @@
 
 ## What You Get
 
-- `$ralph-finite` — Completes, verifies, reviews, and improves a task until it reaches evidence-backed convergence.
-- `$ralph-infinite` — Continues bounded feedback and improvement passes until you explicitly stop it.
-- `$ralph-timed` — Runs for the duration specified in your prompt; without a valid duration, it falls back to infinite mode.
+#### $ralph-finite
+```
+$ralph-finite -- <task>
+$ralph-finite -- Fix the login bug, add regression tests, and verify the full test suite.
+```
+- Finishes and verifies a task, then stops after two consecutive convergence checks.
+
+#### $ralph-infinite
+```
+$ralph-infinite -- <task>
+$ralph-infinite -- Continuously audit this codebase for regressions and security issues.
+```
+- Keeps reviewing and improving until explicitly stopped.
+
+#### $ralph-timed
+```
+$ralph-timed <duration> -- <task>
+$ralph-timed 30m -- Build a playable HTML game, test it, and improve it until time expires.
+```
+- Works until a deadline.
+- The duration must precede `--`, and a missing duration falls back to infinite mode.
+
+#### break
+```
+ralph-stop
+```
+- Cancels the active Ralph loop. Send by itself in a new message.
 
 ## Architecture
 

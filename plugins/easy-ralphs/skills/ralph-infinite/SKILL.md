@@ -19,4 +19,4 @@ Do not invent features, broaden product scope, repeatedly rewrite equivalent cod
 
 Never emit the finite convergence marker. A normal final response does not terminate this mode.
 
-To cancel deliberately, invoke `$ralph-infinite --stop` or explicitly ask to stop Ralph. A session-ending interrupt also deactivates the persisted loop state.
+To cancel deliberately, send `ralph-stop` as a standalone user message. A session-ending interrupt also deactivates the persisted loop state.

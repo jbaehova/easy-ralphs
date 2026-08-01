@@ -3,7 +3,7 @@
 ## Runtime flow
 
 ```text
-User prompt containing $ralph-*
+User prompt beginning with an explicit $ralph-* invocation
               │
               ▼
 UserPromptSubmit
@@ -28,6 +28,8 @@ Stop
 The Python runtime never starts another `codex exec` process. Stop continuation preserves the current conversation, workspace, permission mode, and Codex policy.
 
 Installed plugin skills are namespaced by Codex as `easy-ralphs:ralph-*`. The hook parser accepts both namespaced tokens and the requested short `$ralph-*` forms.
+
+Activation requires the first non-empty line to begin with a plain skill token or its serialized Codex skill-chip link, followed by the mode arguments and a same-line `--` delimiter. Tokens in prose, tables, inline code, or fenced examples do not activate Ralph. Send `ralph-stop` by itself to cancel an active loop.
 
 ## Hook responsibilities
 
@@ -66,7 +68,7 @@ $PLUGIN_DATA/
 
 Session IDs never appear directly in filenames. State writes use a temporary file, `fsync`, and `os.replace`. Per-session lock files prevent lost updates.
 
-`SessionEnd` has a maximum three-second hook window and may race with a long finite fingerprint. It therefore writes a reason-bearing interrupt tombstone without taking the session lock before attempting the normal state update. Explicit Ralph stop prompts use the same mechanism with an `explicit-user-stop` reason. Every active entry point checks the tombstone: a later Stop or SessionStart reconciles session termination to `interrupted`, while an explicit stop reconciles to `cancelled`. A new explicit `$ralph-*` invocation clears any old tombstone and starts a new run.
+`SessionEnd` has a maximum three-second hook window and may race with a long finite fingerprint. It therefore writes a reason-bearing interrupt tombstone without taking the session lock before attempting the normal state update. The standalone `ralph-stop` command uses the same mechanism with an `explicit-user-stop` reason. Every active entry point checks the tombstone: a later Stop or SessionStart reconciles session termination to `interrupted`, while an explicit stop reconciles to `cancelled`. A new explicit `$ralph-*` invocation clears any old tombstone and starts a new run.
 
 The event log never stores task prompts, tool inputs, tool outputs, or transcripts. Tool evidence stores only sequence, category, tool name, timestamp, and a short response digest. Tool input and response metadata are inspected transiently to distinguish successful, recognized verification from failed or unrelated calls. Logging is best-effort and cannot cancel a continuation decision.
 

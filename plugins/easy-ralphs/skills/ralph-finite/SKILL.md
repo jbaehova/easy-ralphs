@@ -29,4 +29,4 @@ The runtime requires the same workspace fingerprint to pass two consecutive conv
 
 Do not claim convergence because tests alone pass when they do not cover the whole request. Do not stop merely because an implementation pass finished; the Stop hook owns termination.
 
-To cancel deliberately, invoke `$ralph-finite --stop` or explicitly ask to stop Ralph.
+To cancel deliberately, send `ralph-stop` as a standalone user message.

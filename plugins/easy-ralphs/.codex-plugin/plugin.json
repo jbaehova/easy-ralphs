@@ -1,6 +1,6 @@
 {
   "name": "easy-ralphs",
-  "version": "0.1.0+codex.20260801015021",
+  "version": "0.1.0+codex.20260801035042",
   "description": "Strict native Codex Ralph loops powered by skills, lifecycle hooks, and a Python state machine.",
   "author": {
     "name": "Hova"
@@ -29,9 +29,9 @@
     "logo": "./assets/ralph.svg",
     "logoDark": "./assets/ralph.svg",
     "defaultPrompt": [
-      "Use $ralph-finite to finish and harden this task.",
-      "Use $ralph-infinite to keep improving this code.",
-      "Use $ralph-timed 30m -- to improve this task."
+      "$ralph-finite -- Finish and harden this task.",
+      "$ralph-infinite -- Keep improving this code.",
+      "$ralph-timed 30m -- Improve this task."
     ]
   }
 }
