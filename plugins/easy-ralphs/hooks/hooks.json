@@ -1,0 +1,88 @@
+{
+  "description": "Strict session-scoped continuation and deadline enforcement for Easy Ralphs.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/ralph_runtime.py\" user-prompt-submit",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ralph_runtime.py\" user-prompt-submit",
+            "timeout": 10,
+            "additionalContextLimit": 5000,
+            "statusMessage": "Activating Ralph runtime"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/ralph_runtime.py\" session-start",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ralph_runtime.py\" session-start",
+            "timeout": 10,
+            "additionalContextLimit": 5000,
+            "statusMessage": "Restoring Ralph runtime"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/ralph_runtime.py\" session-end",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ralph_runtime.py\" session-end",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/ralph_runtime.py\" pre-tool-use",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ralph_runtime.py\" pre-tool-use",
+            "timeout": 10,
+            "statusMessage": "Checking Ralph deadline"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/ralph_runtime.py\" post-tool-use",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ralph_runtime.py\" post-tool-use",
+            "timeout": 10,
+            "additionalContextLimit": 2000,
+            "statusMessage": "Recording Ralph evidence"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/ralph_runtime.py\" stop",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ralph_runtime.py\" stop",
+            "timeout": 30,
+            "statusMessage": "Evaluating Ralph continuation"
+          }
+        ]
+      }
+    ]
+  }
+}

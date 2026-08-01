@@ -1,0 +1,6 @@
+interface:
+  display_name: "Ralph Finite"
+  short_description: "Iterate until evidence-backed convergence"
+  default_prompt: "Use $ralph-finite to complete, verify, review, and improve this task until it converges."
+policy:
+  allow_implicit_invocation: false

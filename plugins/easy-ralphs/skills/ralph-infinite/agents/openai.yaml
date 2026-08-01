@@ -1,0 +1,6 @@
+interface:
+  display_name: "Ralph Infinite"
+  short_description: "Keep reviewing and improving until stopped"
+  default_prompt: "Use $ralph-infinite to keep working and improving until I explicitly stop the loop."
+policy:
+  allow_implicit_invocation: false

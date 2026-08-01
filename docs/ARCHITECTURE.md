@@ -1,0 +1,149 @@
+# Architecture
+
+## Runtime flow
+
+```text
+User prompt containing $ralph-*
+              │
+              ▼
+UserPromptSubmit
+  - parse mode and duration
+  - persist session state under PLUGIN_DATA
+  - inject the binding task and mode contract
+              │
+              ▼
+Codex model/tool pass
+  ├── PreToolUse: deny supported local tools after a timed deadline
+  └── PostToolUse: record finite audit evidence and detect deadline overrun
+              │
+              ▼
+Stop
+  ├── finite: evaluate evidence and convergence
+  ├── infinite: always request another bounded pass
+  └── timed: continue before the deadline, finish after it
+              │
+              └── decision:block creates another prompt in the same Codex turn
+```
+
+The Python runtime never starts another `codex exec` process. Stop continuation preserves the current conversation, workspace, permission mode, and Codex policy.
+
+Installed plugin skills are namespaced by Codex as `easy-ralphs:ralph-*`. The hook parser accepts both namespaced tokens and the requested short `$ralph-*` forms.
+
+## Hook responsibilities
+
+| Hook | Responsibility |
+|---|---|
+| `UserPromptSubmit` | Detect explicit skill invocations, initialize mode/deadline state, process exact cancellation requests, and inject context. |
+| `SessionStart` | Restore active state after startup, resume, clear, or compaction; reconcile interrupt tombstones; expire inactive timed runs. |
+| `SessionEnd` | Persist an interrupt tombstone immediately and mark active state interrupted when the state lock is available. |
+| `PreToolUse` | Deny supported local tool calls after a timed deadline. |
+| `PostToolUse` | Record privacy-preserving evidence metadata and identify deadlines crossed by running tools. |
+| `Stop` | Apply the mode-specific continuation or termination policy. |
+
+## Same-turn Stop continuation
+
+Codex executes repeated Stop continuations inside one logical turn. The first Stop input normally has `stop_hook_active=false`; later Stop inputs created by a blocking Stop decision have `stop_hook_active=true` and retain the same `turn_id`.
+
+Ralph intentionally does not deduplicate those calls. Infinite and pre-deadline timed modes must block every valid Stop attempt. Finite mode uses each Stop attempt as the end of a distinct implementation or audit pass. `turn_id` and `stop_hook_active` are retained only as diagnostics in state.
+
+## State storage and interruption
+
+Codex supplies two plugin paths:
+
+- `$PLUGIN_ROOT`: the installed plugin root, treated as read-only
+- `$PLUGIN_DATA`: the writable state root for this installed plugin
+
+The runtime stores:
+
+```text
+$PLUGIN_DATA/
+├── sessions/<sha256(session_id)>.json
+├── locks/<sha256(session_id)>.lock
+├── interrupts/<sha256(session_id)>.interrupt
+├── events.jsonl
+└── events.jsonl.1
+```
+
+Session IDs never appear directly in filenames. State writes use a temporary file, `fsync`, and `os.replace`. Per-session lock files prevent lost updates.
+
+`SessionEnd` has a maximum three-second hook window and may race with a long finite fingerprint. It therefore writes a reason-bearing interrupt tombstone without taking the session lock before attempting the normal state update. Explicit Ralph stop prompts use the same mechanism with an `explicit-user-stop` reason. Every active entry point checks the tombstone: a later Stop or SessionStart reconciles session termination to `interrupted`, while an explicit stop reconciles to `cancelled`. A new explicit `$ralph-*` invocation clears any old tombstone and starts a new run.
+
+The event log never stores task prompts, tool inputs, tool outputs, or transcripts. Tool evidence stores only sequence, category, tool name, timestamp, and a short response digest. Tool input and response metadata are inspected transiently to distinguish successful, recognized verification from failed or unrelated calls. Logging is best-effort and cannot cancel a continuation decision.
+
+## Finite convergence gate
+
+Finite mode accepts exactly one marker of this form:
+
+```text
+<ralph-finite-status>{"requirements_met":true,"verification_passed":true,"no_material_improvements":true,"summary":"brief result","evidence":["specific check and outcome"]}</ralph-finite-status>
+```
+
+The runtime validates:
+
+1. All three convergence fields are booleans and are `true`.
+2. `summary` is non-empty and at most 1,000 characters.
+3. `evidence` contains between one and twenty non-empty descriptions, each at most 500 characters.
+4. `PostToolUse` has observed at least one successful, recognized verification or inspection tool call. Failed commands, unrelated shell calls, and visibly masked exit failures do not increment the verification sequence.
+5. A second convergence pass observes fresh successful verification or inspection evidence.
+6. The workspace fingerprint is unchanged between the two convergence candidates.
+
+For shell calls, recognized evidence includes successful test, lint, type-check, build, audit, and diff-inspection command families with an explicit zero exit code. Commands that mask failure with `|| true`, unrelated commands such as `echo`, and non-zero exits remain observations but do not advance convergence. Successful read/inspect/search tool calls can provide inspection evidence; mutation tools never count as verification by themselves.
+
+If the second audit changes the workspace, that new fingerprint becomes the first candidate of a new two-pass sequence. If the second marker arrives without fresh observed evidence, Stop requests another audit rather than accepting the duplicated assertion.
+
+This gate correlates model claims with observed work, but it does not claim to formally prove arbitrary software correctness.
+
+## Bounded workspace fingerprint
+
+In a Git repository, the fingerprint includes:
+
+- `HEAD`
+- porcelain status
+- names of tracked files changed relative to `HEAD`
+- names of untracked, non-ignored files
+- bounded content and filesystem metadata for those files
+
+Git stdout is spooled to a temporary file rather than buffered without limit. Each Git command has a three-second timeout and an 8 MiB output cap. File content is read in 1 MiB chunks with a shared 20 MiB budget. Symlink targets are hashed without following the link.
+
+Outside Git, the runtime walks at most 20,000 files, skips common dependency/build/cache directories, and uses the same content budget. Total fingerprint work has a 20-second deadline so it remains below the 30-second Stop hook timeout. Reaching a bound adds an explicit cap marker to the digest; it does not silently claim an unlimited scan.
+
+## Infinite improvement discipline
+
+Infinite mode has no terminal completion state. After functional completion, passes rotate through:
+
+- requirements coverage
+- tests and edge cases
+- regression risk
+- security
+- relevant performance
+- simplification and duplicate removal
+- maintainability and documentation accuracy
+
+When evidence does not justify an edit, the correct outcome is a no-change audit. The skill and continuation prompt both prohibit feature invention and code churn merely to keep the loop active.
+
+## Timed scheduling deadline
+
+`ralph-timed` parses a duration sequence within 180 characters after the skill token. An optional `--` delimiter separates the duration from the task. Supported units are seconds, minutes, hours, days, `초`, `분`, `시간`, and `일`. Compound sequences are summed. A missing or non-positive duration records `requested_mode=timed` but selects `mode=infinite`.
+
+The deadline is stored as an absolute UTC timestamp and checked at these boundaries:
+
+1. `PreToolUse` denies a new supported local tool after expiry for the remainder of that turn. The state records `expired_turn_id`, so later normal user turns are unaffected.
+2. `PostToolUse` marks the run expired if the deadline elapsed while a tool was running.
+3. `Stop` ends the loop instead of scheduling another continuation.
+4. `SessionStart` refuses to restore a timed run that expired while inactive.
+
+Current Codex hooks do not observe hosted tools and cannot asynchronously interrupt model generation or a running tool. The enforceable contract is therefore a hard scheduling deadline at supported hook boundaries, not process-level preemption. Killing the shared Codex process is intentionally excluded.
+
+Codex also does not currently expose a lifecycle hook for the UI's per-turn Interrupt action. Interrupting a turn stops immediate generation, while an explicit Ralph stop prompt or `SessionEnd` clears durable loop state.
+
+## Failure policy
+
+Runtime exceptions fail open and surface a `systemMessage`. This prevents damaged state from trapping a conversation indefinitely. PreToolUse and PostToolUse return only fields supported by their event contracts. SessionEnd output is advisory and empty.
+
+Fail-open behavior is a safety escape hatch, not a correctness claim. The bounded fingerprint, atomic state writes, interrupt tombstones, non-fatal logging, tests, and hook trust review reduce the circumstances in which it is needed.
+
+## Plugin packaging
+
+The installable unit is `plugins/easy-ralphs/`. It contains the required `.codex-plugin/plugin.json`, a conventional `skills/` directory, and the conventional `hooks/hooks.json` file. The manifest names `./skills/`, while hooks use Codex's conventional-path discovery. This exact layout was validated and installed successfully with Codex CLI 0.146.0.
+
+The repository root is a local marketplace because `.agents/plugins/marketplace.json` points to `./plugins/easy-ralphs`. Codex copies the plugin into its cache during installation and supplies `$PLUGIN_ROOT` and `$PLUGIN_DATA` to bundled hook commands.

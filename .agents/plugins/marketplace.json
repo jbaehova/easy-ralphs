@@ -1,0 +1,20 @@
+{
+  "name": "easy-ralphs",
+  "interface": {
+    "displayName": "Easy Ralphs"
+  },
+  "plugins": [
+    {
+      "name": "easy-ralphs",
+      "source": {
+        "source": "local",
+        "path": "./plugins/easy-ralphs"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

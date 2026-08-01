@@ -1,0 +1,6 @@
+interface:
+  display_name: "Ralph Timed"
+  short_description: "Run a strict deadline-aware improvement loop"
+  default_prompt: "Use $ralph-timed 30m -- to work, verify, and improve this task."
+policy:
+  allow_implicit_invocation: false

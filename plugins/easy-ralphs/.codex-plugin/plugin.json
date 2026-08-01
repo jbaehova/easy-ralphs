@@ -1,0 +1,37 @@
+{
+  "name": "easy-ralphs",
+  "version": "0.1.0+codex.20260801015021",
+  "description": "Strict native Codex Ralph loops powered by skills, lifecycle hooks, and a Python state machine.",
+  "author": {
+    "name": "Hova"
+  },
+  "license": "MIT",
+  "keywords": [
+    "ralph",
+    "loop",
+    "codex",
+    "automation",
+    "hooks"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Easy Ralphs",
+    "shortDescription": "Strict finite, infinite, and timed Ralph loops.",
+    "longDescription": "Run evidence-gated finite loops, explicit-cancel infinite loops, and deadline-aware timed loops inside Codex using native lifecycle hooks and durable session state.",
+    "developerName": "Hova",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "brandColor": "#FFD51E",
+    "composerIcon": "./assets/ralph.svg",
+    "logo": "./assets/ralph.svg",
+    "logoDark": "./assets/ralph.svg",
+    "defaultPrompt": [
+      "Use $ralph-finite to finish and harden this task.",
+      "Use $ralph-infinite to keep improving this code.",
+      "Use $ralph-timed 30m -- to improve this task."
+    ]
+  }
+}
