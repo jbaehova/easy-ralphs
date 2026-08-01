@@ -41,6 +41,6 @@ ralph-stop
 ```
 - Cancels the active Ralph loop. Send by itself in a new message.
 
-## Architecture
+## IF YOU'RE INTERESTED ..
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the hook lifecycle, state machine, convergence rules, and timing behavior.
