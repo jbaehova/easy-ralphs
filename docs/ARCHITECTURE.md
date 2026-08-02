@@ -14,7 +14,7 @@ UserPromptSubmit
               ▼
 Codex model/tool pass
   ├── PreToolUse: deny supported local tools after a timed deadline
-  └── PostToolUse: record finite audit evidence and detect deadline overrun
+  └── PostToolUse: record finite audit receipts and detect deadline overrun
               │
               ▼
 Stop
@@ -70,30 +70,42 @@ Session IDs never appear directly in filenames. State writes use a temporary fil
 
 `SessionEnd` has a maximum three-second hook window and may race with a long finite fingerprint. It therefore writes a reason-bearing interrupt tombstone without taking the session lock before attempting the normal state update. The standalone `ralph-stop` command uses the same mechanism with an `explicit-user-stop` reason. Every active entry point checks the tombstone: a later Stop or SessionStart reconciles session termination to `interrupted`, while an explicit stop reconciles to `cancelled`. A new explicit `$ralph-*` invocation clears any old tombstone and starts a new run.
 
-The event log never stores task prompts, tool inputs, tool outputs, or transcripts. Tool evidence stores only sequence, category, tool name, timestamp, and a short response digest. Tool input and response metadata are inspected transiently to distinguish successful, recognized verification from failed or unrelated calls. Logging is best-effort and cannot cancel a continuation decision.
+The event log never stores task prompts, tool inputs, tool outputs, or transcripts. Tool evidence stores only sequence, category, tool name, timestamp, and a short response digest. Tool inputs are inspected transiently to distinguish recognized audit activity from unrelated calls. Codex documents `PostToolUse.tool_response` as model-facing output and does not guarantee a structured shell exit code, so the runtime does not pretend to judge test success from that unstable shape. Logging is best-effort and cannot cancel a continuation decision.
 
 ## Finite convergence gate
 
-Finite mode accepts exactly one marker of this form:
+Finite mode is an eight-pass bounded state machine. The LLM is the semantic evaluator: tests and inspections provide evidence, while the model judges requirement coverage, actual outcomes, unresolved risk, and whether a material improvement remains. Successful completion uses exactly one marker of this form:
 
 ```text
-<ralph-finite-status>{"requirements_met":true,"verification_passed":true,"no_material_improvements":true,"summary":"brief result","evidence":["specific check and outcome"]}</ralph-finite-status>
+<ralph-finite-status>{"outcome":"completed","requirements_met":true,"verification_passed":true,"no_material_improvements":true,"summary":"brief result","evidence":["specific check and outcome"]}</ralph-finite-status>
 ```
 
 The runtime validates:
 
-1. All three convergence fields are booleans and are `true`.
-2. `summary` is non-empty and at most 1,000 characters.
-3. `evidence` contains between one and twenty non-empty descriptions, each at most 500 characters.
-4. `PostToolUse` has observed at least one successful, recognized verification or inspection tool call. Failed commands, unrelated shell calls, and visibly masked exit failures do not increment the verification sequence.
-5. A second convergence pass observes fresh successful verification or inspection evidence.
-6. The workspace fingerprint is unchanged between the two convergence candidates.
+1. `outcome` is `completed`; legacy markers without `outcome` remain compatible.
+2. All three convergence fields are booleans and are `true`.
+3. `summary` is non-empty and at most 1,000 characters.
+4. `evidence` contains between one and twenty non-empty descriptions, each at most 500 characters.
+5. `PostToolUse` observed at least one recognized verification or inspection call. This is an audit receipt, not a runtime claim that the check passed.
+6. A second convergence pass observes fresh audit activity.
+7. The workspace fingerprint is unchanged between the two convergence candidates.
 
-For shell calls, recognized evidence includes successful test, lint, type-check, build, audit, and diff-inspection command families with an explicit zero exit code. Commands that mask failure with `|| true`, unrelated commands such as `echo`, and non-zero exits remain observations but do not advance convergence. Successful read/inspect/search tool calls can provide inspection evidence; mutation tools never count as verification by themselves.
+For shell calls, recognized audit activity includes test, lint, type-check, build, audit, diff-inspection, and search command families. Commands that visibly mask failure with `|| true`, unrelated commands such as `echo`, and mutation tools do not advance the audit sequence. The LLM must read the actual result and set `verification_passed` honestly; the runtime only proves that a relevant call occurred.
 
-If the second audit changes the workspace, that new fingerprint becomes the first candidate of a new two-pass sequence. If the second marker arrives without fresh observed evidence, Stop requests another audit rather than accepting the duplicated assertion.
+If the second audit changes the workspace, that new fingerprint becomes the first candidate of a new two-pass sequence. If the second marker arrives without fresh observed audit activity, Stop requests another audit rather than accepting a duplicated assertion.
 
-This gate correlates model claims with observed work, but it does not claim to formally prove arbitrary software correctness.
+The LLM may end with `outcome=blocked` when an external dependency or missing decision prevents progress, or `outcome=failed` for an irrecoverable failure under the task constraints. Both require the same bounded summary/evidence fields and at least one false convergence boolean. The runtime itself emits `outcome=exhausted` when pass eight ends without accepted convergence. `cancelled` remains controlled by the user. Non-success terminal outcomes are never reported as completed.
+
+The resulting state machine is:
+
+```text
+work -> completion candidate -> fresh audit -> completed
+  |              |                 |
+  |              +-- change -------+
+  +-- blocked / failed / exhausted / cancelled
+```
+
+This gate correlates model judgment with observed audit procedure; it does not claim to formally prove arbitrary software correctness.
 
 ## Bounded workspace fingerprint
 
@@ -125,7 +137,7 @@ When evidence does not justify an edit, the correct outcome is a no-change audit
 
 ## Timed scheduling deadline
 
-`ralph-timed` parses a duration sequence within 180 characters after the skill token. An optional `--` delimiter separates the duration from the task. Supported units are seconds, minutes, hours, days, `초`, `분`, `시간`, and `일`. Compound sequences are summed. A missing or non-positive duration records `requested_mode=timed` but selects `mode=infinite`.
+`ralph-timed` parses a required duration sequence within 180 characters after the skill token. The `--` delimiter separates the duration from the task. Supported units are seconds, minutes, hours, days, `초`, `분`, `시간`, and `일`. Compound sequences are summed. A missing, malformed, or non-positive duration does not activate Ralph.
 
 The deadline is stored as an absolute UTC timestamp and checked at these boundaries:
 

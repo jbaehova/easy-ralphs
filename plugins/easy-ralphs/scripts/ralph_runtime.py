@@ -24,9 +24,10 @@ import time
 from typing import Any, Iterator
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 PLUGIN_NAME = "easy-ralphs"
 ACTIVE_STATUSES = {"active", "verifying"}
+MAX_FINITE_PASSES = 8
 TRIGGER_RE = re.compile(
     r"\A(?:[ \t]*\r?\n)*[ \t]*(?:(?P<chip>\[))?"
     r"\$(?:easy-ralphs:)?ralph-(?P<mode>finite|infinite|timed)\b"
@@ -392,7 +393,7 @@ def invocation_from_prompt(prompt: str) -> re.Match[str] | None:
     mode = match.group("mode").lower()
     if mode != "timed" and arguments:
         return None
-    if mode == "timed" and arguments and parse_duration_seconds(prompt, match.end()) is None:
+    if mode == "timed" and parse_duration_seconds(prompt, match.end()) is None:
         return None
     return match
 
@@ -417,12 +418,14 @@ def mode_context(state: dict[str, Any], resumed: bool = False) -> str:
             "Do not start any local or hosted tool call after that instant. Codex hooks cannot preempt "
             "a model response, hosted tool, or local tool that was already running at the deadline."
         )
-    fallback = ""
-    if state.get("requested_mode") == "timed" and mode == "infinite":
-        fallback = "\nNo valid duration was supplied, so timed mode has deterministically fallen back to infinite mode."
+    elif mode == "finite":
+        timing = (
+            f"\nFinite pass budget: at most {int(state.get('max_passes') or MAX_FINITE_PASSES)} "
+            "completed Stop evaluations. The run ends as exhausted rather than claiming success if it does not converge."
+        )
     resume_note = " Restored after session start/compaction." if resumed else ""
     return (
-        f"Ralph runtime is ACTIVE in {mode} mode.{resume_note}{timing}{fallback}\n"
+        f"Ralph runtime is ACTIVE in {mode} mode.{resume_note}{timing}\n"
         f"Binding task:\n{task}\n\n"
         "Work in evidence-backed passes: inspect current state, make only justified changes, run relevant verification, "
         "review the result, and improve defects or maintainability issues without inventing features or expanding scope. "
@@ -444,33 +447,44 @@ def expired(state: dict[str, Any], now: dt.datetime | None = None) -> bool:
     return remaining is not None and remaining <= 0
 
 
-def finite_marker(message: Any) -> tuple[bool, dict[str, Any] | None]:
+def finite_status(message: Any) -> tuple[str | None, dict[str, Any] | None]:
     if not isinstance(message, str):
-        return False, None
+        return None, None
     matches = list(FINITE_MARKER_RE.finditer(message))
     if len(matches) != 1:
-        return False, None
+        return None, None
     try:
         payload = json.loads(matches[0].group(1))
     except json.JSONDecodeError:
-        return False, None
+        return None, None
     if not isinstance(payload, dict):
-        return False, None
+        return None, None
     boolean_fields = ("requirements_met", "verification_passed", "no_material_improvements")
     if any(type(payload.get(key)) is not bool for key in boolean_fields):
-        return False, payload
+        return None, payload
     summary = payload.get("summary")
     evidence = payload.get("evidence")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 1_000:
-        return False, payload
+        return None, payload
     if (
         not isinstance(evidence, list)
         or not 1 <= len(evidence) <= 20
         or any(not isinstance(item, str) or not item.strip() or len(item) > 500 for item in evidence)
     ):
-        return False, payload
-    converged = all(payload[key] for key in boolean_fields)
-    return converged, payload
+        return None, payload
+
+    outcome = payload.get("outcome", "completed")
+    if outcome == "completed" and all(payload[key] for key in boolean_fields):
+        return outcome, payload
+    if outcome in {"blocked", "failed"} and not all(payload[key] for key in boolean_fields):
+        return outcome, payload
+    return None, payload
+
+
+def finite_marker(message: Any) -> tuple[bool, dict[str, Any] | None]:
+    """Backward-compatible completed-marker parser used by external callers and tests."""
+    outcome, payload = finite_status(message)
+    return outcome == "completed", payload
 
 
 def run_git(cwd: Path, *args: str) -> bytes | None:
@@ -596,13 +610,17 @@ def continuation_reason(state: dict[str, Any], purpose: str) -> str:
     time_line = f" Remaining wall-clock budget: about {remaining}s." if remaining is not None else ""
     marker = ""
     if mode == "finite":
+        max_passes = int(state.get("max_passes") or MAX_FINITE_PASSES)
+        time_line += f" Finite pass budget: {iteration}/{max_passes}."
         marker = (
-            "\nOnly after all requirements are met, verification passes, no material improvement remains, and the runtime has observed "
-            "fresh audit tool evidence, end with exactly one marker: "
-            '<ralph-finite-status>{"requirements_met":true,"verification_passed":true,'
+            "\nYou are the semantic evaluator. Only after all requirements are met, verification passes, no material improvement remains, "
+            "and this pass used fresh relevant audit tools, end with exactly one completed marker: "
+            '<ralph-finite-status>{"outcome":"completed","requirements_met":true,"verification_passed":true,'
             '"no_material_improvements":true,"summary":"brief result",'
             '"evidence":["specific check and outcome"]}</ralph-finite-status>. '
-            "Otherwise do not emit that marker."
+            "If an external dependency makes progress impossible, use outcome=blocked with at least one false boolean. "
+            "If the task is irrecoverably failed, use outcome=failed with at least one false boolean. "
+            "Otherwise do not emit a marker."
         )
     return (
         f"RALPH CONTINUATION — mode={mode}, completed passes={iteration}.{time_line}\n"
@@ -797,15 +815,17 @@ def evidence_kind(tool_name: Any, tool_input: Any = None, tool_response: Any = N
     if lowered == "apply_patch" or lowered in {"edit", "write"}:
         return "change"
     if lowered == "bash":
-        exit_code = response_exit_code(tool_response)
-        if exit_code == 0 and command_is_verification(bash_command(tool_input)):
-            return "verification"
+        # Codex documents tool_response as model-facing output and does not
+        # guarantee a structured exit-code field. Record that a relevant audit
+        # actually ran; the LLM remains responsible for judging its outcome.
+        if command_is_verification(bash_command(tool_input)):
+            return "audit"
         return "observation"
     name_tokens = set(filter(None, re.split(r"[^a-z0-9]+", lowered)))
     if name_tokens & CHANGE_TOOL_TOKENS:
         return "change"
     if name_tokens & READ_TOOL_TOKENS and tool_response_succeeded(tool_response):
-        return "verification"
+        return "audit"
     return "observation"
 
 
@@ -859,7 +879,7 @@ def handle_user_prompt(event: dict[str, Any], store: StateStore) -> dict[str, An
         store.clear_interrupt(session_id)
         requested_mode = trigger.group("mode").lower()
         duration = parse_duration_seconds(prompt, trigger.end()) if requested_mode == "timed" else None
-        actual_mode = "infinite" if requested_mode == "timed" and duration is None else requested_mode
+        actual_mode = requested_mode
         now = utc_now()
         state = {
             "schema_version": SCHEMA_VERSION,
@@ -875,11 +895,13 @@ def handle_user_prompt(event: dict[str, Any], store: StateStore) -> dict[str, An
             "duration_seconds": duration,
             "expired_turn_id": None,
             "iteration": 0,
+            "max_passes": MAX_FINITE_PASSES if actual_mode == "finite" else None,
+            "outcome": None,
             "convergence_streak": 0,
             "candidate_fingerprint": None,
-            "candidate_verification_seq": None,
+            "candidate_audit_seq": None,
             "evidence_seq": 0,
-            "verification_seq": 0,
+            "audit_seq": 0,
             "recent_evidence": [],
         }
         store.save(state)
@@ -1009,8 +1031,10 @@ def handle_post_tool(event: dict[str, Any], store: StateStore) -> dict[str, Any]
         if kind is None:
             return {}
         state["evidence_seq"] = int(state.get("evidence_seq", 0)) + 1
-        if kind == "verification":
-            state["verification_seq"] = int(state.get("verification_seq", 0)) + 1
+        if kind == "audit":
+            state["audit_seq"] = int(
+                state.get("audit_seq", state.get("verification_seq", 0))
+            ) + 1
         recent = list(state.get("recent_evidence") or [])
         recent.append(
             {
@@ -1025,6 +1049,18 @@ def handle_post_tool(event: dict[str, Any], store: StateStore) -> dict[str, Any]
         store.save(state)
         store.log("tool-evidence", state, tool=event.get("tool_name"), kind=kind)
     return {}
+
+
+def exhaust_finite(
+    state: dict[str, Any], store: StateStore, system_message: str
+) -> dict[str, Any]:
+    state["status"] = "exhausted"
+    state["outcome"] = "exhausted"
+    state["ended_at"] = isoformat(utc_now())
+    state["end_reason"] = "finite-pass-limit"
+    store.save(state)
+    store.log("finish-exhausted", state)
+    return {"systemMessage": system_message}
 
 
 def handle_stop(event: dict[str, Any], store: StateStore) -> dict[str, Any]:
@@ -1056,14 +1092,34 @@ def handle_stop(event: dict[str, Any], store: StateStore) -> dict[str, Any]:
             return {"systemMessage": "Ralph timed deadline reached; automatic continuation ended."}
 
         if state.get("mode") == "finite":
-            converged, marker = finite_marker(event.get("last_assistant_message"))
-            if converged:
-                verification_seq = int(state.get("verification_seq", 0))
-                if verification_seq <= 0:
+            outcome, marker = finite_status(event.get("last_assistant_message"))
+            max_passes = int(state.get("max_passes") or MAX_FINITE_PASSES)
+
+            if outcome in {"blocked", "failed"}:
+                state["status"] = outcome
+                state["outcome"] = outcome
+                state["ended_at"] = isoformat(utc_now())
+                state["end_reason"] = f"llm-{outcome}"
+                state["final_marker"] = marker
+                store.save(state)
+                store.log(f"finish-{outcome}", state)
+                return {
+                    "systemMessage": f"Ralph finite ended with outcome={outcome} after the LLM's semantic evaluation."
+                }
+
+            if outcome == "completed":
+                audit_seq = int(state.get("audit_seq", state.get("verification_seq", 0)))
+                if audit_seq <= 0:
                     state["convergence_streak"] = 0
                     state["candidate_fingerprint"] = None
-                    state["candidate_verification_seq"] = None
+                    state["candidate_audit_seq"] = None
                     state["status"] = "active"
+                    if state["iteration"] >= max_passes:
+                        return exhaust_finite(
+                            state,
+                            store,
+                            "Ralph finite exhausted its pass budget without evidence-backed convergence; completion was not claimed.",
+                        )
                     store.save(state)
                     store.log("continue-finite-no-evidence", state)
                     return {
@@ -1080,10 +1136,20 @@ def handle_stop(event: dict[str, Any], store: StateStore) -> dict[str, Any]:
                 previous = state.get("candidate_fingerprint")
                 streak = int(state.get("convergence_streak", 0))
                 if previous == fingerprint and streak >= 1:
-                    candidate_verification_seq = int(
-                        state.get("candidate_verification_seq") or 0
+                    candidate_audit_seq = int(
+                        state.get(
+                            "candidate_audit_seq",
+                            state.get("candidate_verification_seq", 0),
+                        )
+                        or 0
                     )
-                    if verification_seq <= candidate_verification_seq:
+                    if audit_seq <= candidate_audit_seq:
+                        if state["iteration"] >= max_passes:
+                            return exhaust_finite(
+                                state,
+                                store,
+                                "Ralph finite exhausted its pass budget without fresh audit evidence; completion was not claimed.",
+                            )
                         store.save(state)
                         store.log("continue-finite-stale-evidence", state)
                         return {
@@ -1096,6 +1162,7 @@ def handle_stop(event: dict[str, Any], store: StateStore) -> dict[str, Any]:
                         }
                     state["convergence_streak"] = streak + 1
                     state["status"] = "completed"
+                    state["outcome"] = "completed"
                     state["ended_at"] = isoformat(utc_now())
                     state["end_reason"] = "two-pass-convergence"
                     state["final_marker"] = marker
@@ -1106,9 +1173,15 @@ def handle_stop(event: dict[str, Any], store: StateStore) -> dict[str, Any]:
                     }
                 state["convergence_streak"] = 1
                 state["candidate_fingerprint"] = fingerprint
-                state["candidate_verification_seq"] = verification_seq
+                state["candidate_audit_seq"] = audit_seq
                 state["status"] = "verifying"
                 state["last_marker"] = marker
+                if state["iteration"] >= max_passes:
+                    return exhaust_finite(
+                        state,
+                        store,
+                        "Ralph finite exhausted its pass budget after a first convergence candidate; a second audit was not available, so completion was not claimed.",
+                    )
                 store.save(state)
                 store.log("candidate-convergence", state, fingerprint=fingerprint)
                 return {
@@ -1122,8 +1195,14 @@ def handle_stop(event: dict[str, Any], store: StateStore) -> dict[str, Any]:
 
             state["convergence_streak"] = 0
             state["candidate_fingerprint"] = None
-            state["candidate_verification_seq"] = None
+            state["candidate_audit_seq"] = None
             state["status"] = "active"
+            if state["iteration"] >= max_passes:
+                return exhaust_finite(
+                    state,
+                    store,
+                    "Ralph finite exhausted its pass budget without convergence; completion was not claimed.",
+                )
             store.save(state)
             store.log("continue-finite", state, marker_valid=bool(marker))
             return {

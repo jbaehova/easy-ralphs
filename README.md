@@ -18,7 +18,8 @@
 $ralph-finite -- <task>
 $ralph-finite -- Fix the login bug, add regression tests, and verify the full test suite.
 ```
-- Finishes and verifies a task, then stops after two consecutive convergence checks.
+- Uses the LLM as the semantic evaluator, requires fresh observed audit activity, and completes after two consecutive unchanged convergence checks.
+- Uses an eight-pass budget and ends distinctly as `completed`, `blocked`, `failed`, `exhausted`, or `cancelled`.
 
 #### $ralph-infinite
 ```
@@ -33,7 +34,7 @@ $ralph-timed <duration> -- <task>
 $ralph-timed 30m -- Build a playable HTML game, test it, and improve it until time expires.
 ```
 - Works until a deadline.
-- The duration must precede `--`, and a missing duration falls back to infinite mode.
+- The duration must precede `--`. A missing or invalid duration does not activate Ralph.
 
 #### break
 ```

@@ -51,10 +51,16 @@ class RuntimeTests(unittest.TestCase):
         return state
 
     @staticmethod
-    def marker(summary: str = "tests and review passed") -> str:
+    def marker(summary: str = "tests and review passed", outcome: str = "completed") -> str:
+        booleans = (
+            '"requirements_met":true,"verification_passed":true,'
+            '"no_material_improvements":true'
+            if outcome == "completed"
+            else '"requirements_met":false,"verification_passed":false,'
+            '"no_material_improvements":false'
+        )
         return (
-            '<ralph-finite-status>{"requirements_met":true,'
-            '"verification_passed":true,"no_material_improvements":true,'
+            f'<ralph-finite-status>{{"outcome":"{outcome}",{booleans},'
             f'"summary":"{summary}","evidence":["python tests: passed"]'
             "}</ralph-finite-status>"
         )
@@ -65,7 +71,7 @@ class RuntimeTests(unittest.TestCase):
                 turn_id=turn_id,
                 tool_name="Bash",
                 tool_input={"command": "python3 -m unittest"},
-                tool_response={"exit_code": 0, "output": "OK"},
+                tool_response="Ran 42 tests in 2.0s\n\nOK",
             ),
             self.store,
         )
@@ -81,11 +87,12 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(runtime.parse_duration_seconds(korean, match.end()), 8100)
 
-    def test_timed_without_duration_falls_back_to_infinite(self):
-        state = self.activate("$ralph-timed -- improve this repository")
-        self.assertEqual(state["requested_mode"], "timed")
-        self.assertEqual(state["mode"], "infinite")
-        self.assertIsNone(state["deadline_at"])
+    def test_timed_without_duration_does_not_activate(self):
+        result = runtime.handle_user_prompt(
+            self.event(prompt="$ralph-timed -- improve this repository"), self.store
+        )
+        self.assertEqual(result, {})
+        self.assertIsNone(self.store.load(self.session_id))
 
     def test_namespaced_plugin_skill_token_activates(self):
         state = self.activate(
@@ -319,13 +326,13 @@ $ralph-finite -- this is only an example
         self.assertEqual(stale["decision"], "block")
         self.assertIn("fresh independent audit", stale["reason"])
 
-    def test_failed_or_unrelated_bash_is_not_finite_verification(self):
+    def test_relevant_bash_is_an_audit_receipt_even_without_structured_exit_code(self):
         self.activate("$ralph-finite -- finish and verify this repository")
         runtime.handle_post_tool(
             self.event(
                 tool_name="Bash",
                 tool_input={"command": "python3 -m unittest"},
-                tool_response={"exit_code": 1, "output": "FAILED"},
+                tool_response="FAILED (failures=1)",
             ),
             self.store,
         )
@@ -337,12 +344,22 @@ $ralph-finite -- this is only an example
             ),
             self.store,
         )
-        self.assertEqual(self.store.load(self.session_id)["verification_seq"], 0)
-        result = runtime.handle_stop(
-            self.event(last_assistant_message=self.marker()), self.store
-        )
-        self.assertEqual(result["decision"], "block")
-        self.assertIn("at least one relevant verification", result["reason"])
+        state = self.store.load(self.session_id)
+        self.assertEqual(state["audit_seq"], 1)
+        self.assertEqual(state["recent_evidence"][-1]["kind"], "observation")
+
+    def test_masked_or_unrelated_bash_does_not_create_audit_receipt(self):
+        self.activate("$ralph-finite -- finish and verify this repository")
+        for command in ("pytest || true", "echo looks-good"):
+            runtime.handle_post_tool(
+                self.event(
+                    tool_name="Bash",
+                    tool_input={"command": command},
+                    tool_response="looks good",
+                ),
+                self.store,
+            )
+        self.assertEqual(self.store.load(self.session_id)["audit_seq"], 0)
 
     def test_verification_command_classification_rejects_masked_failures(self):
         self.assertTrue(runtime.command_is_verification("python3 -m unittest"))
@@ -399,6 +416,69 @@ $ralph-finite -- this is only an example
         )
         converged, _ = runtime.finite_marker(all_true_but_missing_evidence)
         self.assertFalse(converged)
+
+    def test_finite_blocked_and_failed_are_distinct_terminal_outcomes(self):
+        for outcome in ("blocked", "failed"):
+            session_id = f"terminal-{outcome}"
+            runtime.handle_user_prompt(
+                self.event(
+                    session_id=session_id,
+                    prompt="$ralph-finite -- finish this repository",
+                ),
+                self.store,
+            )
+            result = runtime.handle_stop(
+                self.event(
+                    session_id=session_id,
+                    last_assistant_message=self.marker(
+                        f"terminal {outcome}", outcome=outcome
+                    ),
+                ),
+                self.store,
+            )
+            self.assertNotIn("decision", result)
+            state = self.store.load(session_id)
+            self.assertEqual(state["status"], outcome)
+            self.assertEqual(state["outcome"], outcome)
+
+    def test_finite_exhausts_at_fixed_pass_budget_without_claiming_completion(self):
+        self.activate("$ralph-finite -- finish this repository")
+        for _ in range(runtime.MAX_FINITE_PASSES - 1):
+            result = runtime.handle_stop(
+                self.event(last_assistant_message="Still working."), self.store
+            )
+            self.assertEqual(result["decision"], "block")
+
+        final = runtime.handle_stop(
+            self.event(last_assistant_message="Still working."), self.store
+        )
+        self.assertNotIn("decision", final)
+        state = self.store.load(self.session_id)
+        self.assertEqual(state["status"], "exhausted")
+        self.assertEqual(state["outcome"], "exhausted")
+        self.assertNotIn("final_marker", state)
+
+    def test_finite_can_complete_on_last_available_pass(self):
+        state = self.activate("$ralph-finite -- finish this repository")
+        state["iteration"] = runtime.MAX_FINITE_PASSES - 2
+        self.store.save(state)
+
+        self.record_verification()
+        candidate = runtime.handle_stop(
+            self.event(last_assistant_message=self.marker()), self.store
+        )
+        self.assertEqual(candidate["decision"], "block")
+
+        self.record_verification()
+        completed = runtime.handle_stop(
+            self.event(stop_hook_active=True, last_assistant_message=self.marker()),
+            self.store,
+        )
+        self.assertNotIn("decision", completed)
+        state = self.store.load(self.session_id)
+        self.assertEqual(state["iteration"], runtime.MAX_FINITE_PASSES)
+        self.assertEqual(state["status"], "completed")
+        self.assertEqual(state["outcome"], "completed")
 
     def test_session_end_interrupts_loop(self):
         self.activate("$ralph-infinite -- improve this repository")
@@ -463,6 +543,56 @@ $ralph-finite -- this is only an example
         self.assertEqual(
             payload["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit"
         )
+
+    def test_command_hook_finite_converges_with_model_facing_bash_output(self):
+        data_root = self.root / "cli-finite-data"
+        env = os.environ.copy()
+        env["EASY_RALPHS_DATA"] = str(data_root)
+
+        def call(handler: str, **extra):
+            event = self.event(**extra)
+            result = subprocess.run(
+                [sys.executable, str(RUNTIME_PATH), handler],
+                input=json.dumps(event),
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        call(
+            "user-prompt-submit",
+            prompt="$ralph-finite -- finish and verify this repository",
+        )
+        call(
+            "post-tool-use",
+            tool_name="Bash",
+            tool_input={"command": "npm test"},
+            tool_response="42 tests passed",
+        )
+        first = call("stop", last_assistant_message=self.marker())
+        self.assertEqual(first["decision"], "block")
+
+        call(
+            "post-tool-use",
+            tool_name="Bash",
+            tool_input={"command": "git diff --check"},
+            tool_response="No output",
+        )
+        second = call(
+            "stop",
+            stop_hook_active=True,
+            last_assistant_message=self.marker("fresh audit passed"),
+        )
+        self.assertNotIn("decision", second)
+
+        state = runtime.StateStore(data_root).load(self.session_id)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["status"], "completed")
+        self.assertEqual(state["audit_seq"], 2)
 
 
 if __name__ == "__main__":
