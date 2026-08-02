@@ -1,6 +1,6 @@
 {
   "name": "easy-ralphs",
-  "version": "0.1.0+codex.20260801035042",
+  "version": "0.1.0+codex.20260802100845",
   "description": "Strict native Codex Ralph loops powered by skills, lifecycle hooks, and a Python state machine.",
   "author": {
     "name": "Hova"

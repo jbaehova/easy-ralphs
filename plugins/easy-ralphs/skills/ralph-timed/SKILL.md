@@ -1,13 +1,13 @@
 ---
 name: ralph-timed
-description: Run a deadline-aware Codex feedback and improvement loop for a duration written near the $ralph-timed invocation, then stop scheduling new passes and deny new tool calls for the remainder of the expiring turn. Use for prompts such as "$ralph-timed 45m -- fix and harden auth" or "$ralph-timed 2시간 -- 테스트 개선". If no valid duration is supplied, deterministically fall back to ralph-infinite behavior.
+description: Run a deadline-aware Codex feedback and improvement loop for a required duration written near the $ralph-timed invocation, then stop scheduling new passes and deny new tool calls for the remainder of the expiring turn. Use for prompts such as "$ralph-timed 45m -- fix and harden auth" or "$ralph-timed 2시간 -- 테스트 개선". An invocation without a valid duration does not activate Ralph.
 ---
 
 # Ralph Timed
 
 Treat the runtime-injected Ralph task and UTC deadline as binding. Prefer the unambiguous syntax `$ralph-timed <duration> -- <task>`.
 
-Accepted duration examples include `30s`, `45m`, `1h 30m`, `2d`, `30분`, and `2시간`. When runtime context says no duration was found, follow infinite-mode behavior until explicit cancellation.
+Accepted duration examples include `30s`, `45m`, `1h 30m`, `2d`, `30분`, and `2시간`. If no valid positive duration appears before `--`, do not perform the task or emulate a loop; state that Ralph was not activated and show the valid syntax.
 
 ## Each pass
 
